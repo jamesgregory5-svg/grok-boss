@@ -83,6 +83,15 @@
       background: #111; color: #fff; font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase;
     }
     .hidden { display: none !important; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+    .tab { height: 34px; padding: 0 14px; border: 1px solid #e6e4de; border-radius: 8px; background: #fff; font-size: 13px; font-weight: 600; cursor: pointer; color: #111; }
+    .tab.on { background: #111; color: #fff; border-color: #111; }
+    .chatlog { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+    .bub { max-width: 80%; padding: 7px 11px; border-radius: 14px; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff; border: 1px solid #e6e4de; }
+    .bub.r { align-self: flex-end; background: #111; color: #fff; border-color: #111; }
+    .bub small { display: block; font-size: 11px; opacity: .7; margin-bottom: 2px; font-weight: 600; }
+    .more { align-self: center; margin: 4px 0; }
+    .readonly { font-size: 12px; color: #666; padding: 2px 4px 6px; }
   </style>
 </head>
 <body>
@@ -116,11 +125,25 @@
     </section>
 
     <section class="hidden" id="panel">
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab on" id="tab-users" role="tab">Users</button>
+        <button type="button" class="tab" id="tab-chats" role="tab">All chats</button>
+      </div>
+      <div id="users-view">
       <div class="toolbar">
         <div class="count" id="count">Loading users…</div>
         <button type="button" class="ghost" id="reload">Refresh</button>
       </div>
       <div id="list"></div>
+      </div>
+      <div id="chats-view" class="hidden">
+        <div class="toolbar">
+          <div class="count" id="chat-count">Loading chats…</div>
+          <button type="button" class="ghost" id="chat-reload">Refresh</button>
+        </div>
+        <div id="chat-list"></div>
+        <div style="text-align:center"><button type="button" class="ghost hidden" id="chat-more">Load more chats</button></div>
+      </div>
     </section>
   </div>
 
@@ -210,6 +233,9 @@
       panel.classList.add("hidden");
       signoutBtn.classList.add("hidden");
       list.innerHTML = "";
+      chatList.innerHTML = "";
+      chatsLoaded = false;
+      showTab("users");
     }
 
     function showDenied() {
@@ -272,6 +298,7 @@
       }
       snap.forEach(function (doc) {
         const u = stripSecrets(doc.data() || {});
+        if (u.username) nameByUid[doc.id] = u.username;
         const el = document.createElement("article");
         el.className = "user";
         const last = formatTime(u.lastSeen);
@@ -319,6 +346,102 @@
         list.appendChild(el);
       });
     }
+
+    // ---- All chats (read-only; Firestore rules give the owner UID read access) ----
+    const PAGE = 50;
+    const nameByUid = {};
+    let chatCursor = null, chatTotal = 0, chatsLoaded = false;
+    const chatList = document.getElementById("chat-list");
+    const chatCount = document.getElementById("chat-count");
+    const chatMore = document.getElementById("chat-more");
+
+    function chatName(c, uid) {
+      return nameByUid[uid] || (c.names && c.names[uid]) || uid.slice(0, 6);
+    }
+
+    async function loadChats(more) {
+      if (!more) {
+        chatCursor = null; chatTotal = 0;
+        chatList.innerHTML = "";
+        chatCount.textContent = "Loading chats…";
+      }
+      let q = db.collection("conversations").orderBy("lastAt", "desc").limit(PAGE);
+      if (more && chatCursor) q = q.startAfter(chatCursor);
+      let snap;
+      try { snap = await q.get(); }
+      catch (err) { chatCount.textContent = "Could not load chats."; return; }
+      chatsLoaded = true;
+      if (snap.docs.length) chatCursor = snap.docs[snap.docs.length - 1];
+      chatTotal += snap.size;
+      chatCount.textContent = chatTotal ? (chatTotal + " chat" + (chatTotal === 1 ? "" : "s") + (snap.size === PAGE ? "+" : "") + " · newest first · read-only") : "No chats yet.";
+      chatMore.classList.toggle("hidden", snap.size < PAGE);
+      snap.forEach(function (doc) {
+        const c = doc.data() || {};
+        const m = c.members || doc.id.split("_");
+        const a = m[0], b = m[1];
+        const el = document.createElement("article");
+        el.className = "user";
+        el.innerHTML =
+          '<button type="button" class="row">' +
+            '<div><div class="name">' + escapeHtml(chatName(c, a)) + " &amp; " + escapeHtml(chatName(c, b)) + "</div>" +
+            '<div class="meta">' + escapeHtml((c.lastFrom ? chatName(c, c.lastFrom) + ": " : "") + (c.lastText || "")) + "</div></div>" +
+            '<div class="last">Last message<br><span>' + escapeHtml(formatTime(c.lastAt)) + (c.lastAt ? " · " + relative(c.lastAt) : "") + "</span></div>" +
+          "</button>" +
+          '<div class="detail"><div class="empty">Open to load messages.</div></div>';
+        const detail = el.querySelector(".detail");
+        let loaded = false;
+        el.querySelector("button.row").addEventListener("click", function () {
+          const open = el.classList.toggle("open");
+          if (open && !loaded) { loaded = true; loadMessages(doc.id, c, a, detail); }
+        });
+        chatList.appendChild(el);
+      });
+    }
+
+    async function loadMessages(cid, c, leftUid, host) {
+      host.innerHTML = '<div class="empty">Loading messages…</div>';
+      const shown = [];
+      let cursor = null, hasMore = false;
+      async function page() {
+        let q = db.collection("conversations").doc(cid).collection("messages").orderBy("at", "desc").limit(PAGE);
+        if (cursor) q = q.startAfter(cursor);
+        const snap = await q.get();
+        if (snap.docs.length) cursor = snap.docs[snap.docs.length - 1];
+        hasMore = snap.size === PAGE;
+        snap.forEach(function (d) { shown.push(d.data() || {}); });
+      }
+      function render() {
+        if (!shown.length) { host.innerHTML = '<div class="empty">No messages in this chat.</div>'; return; }
+        const rows = shown.slice().sort(function (x, y) { return (x.at || 0) - (y.at || 0); });
+        host.innerHTML = '<div class="chatlog">' +
+          '<div class="readonly">Read-only view. Times in ET.</div>' +
+          (hasMore ? '<button type="button" class="ghost more">Load older messages</button>' : "") +
+          rows.map(function (m) {
+            return '<div class="bub' + (m.from === leftUid ? "" : " r") + '"><small>' + escapeHtml(chatName(c, m.from || "")) + " · " + escapeHtml(formatTime(m.at)) + "</small>" + escapeHtml(m.text) + "</div>";
+          }).join("") + "</div>";
+        const btn = host.querySelector(".more");
+        if (btn) btn.addEventListener("click", async function (ev) {
+          ev.stopPropagation();
+          btn.disabled = true;
+          try { await page(); render(); } catch (e) { btn.disabled = false; }
+        });
+      }
+      try { await page(); render(); }
+      catch (err) { host.innerHTML = '<div class="empty">Could not load messages.</div>'; }
+    }
+
+    function showTab(which) {
+      const chats = which === "chats";
+      document.getElementById("tab-users").classList.toggle("on", !chats);
+      document.getElementById("tab-chats").classList.toggle("on", chats);
+      document.getElementById("users-view").classList.toggle("hidden", chats);
+      document.getElementById("chats-view").classList.toggle("hidden", !chats);
+      if (chats && !chatsLoaded) loadChats(false);
+    }
+    document.getElementById("tab-users").addEventListener("click", function () { showTab("users"); });
+    document.getElementById("tab-chats").addEventListener("click", function () { showTab("chats"); });
+    document.getElementById("chat-reload").addEventListener("click", function () { loadChats(false); });
+    chatMore.addEventListener("click", function () { loadChats(true); });
 
     async function afterAuth(user) {
       if (!user) {
