@@ -10,3 +10,5 @@ It uses the same Firebase project and data as the hub (`grok-games-hub`). Only a
 Sign in with the Grok Games username `james` (create that account on the hub first, using the site password to register). Account passwords are handled by Firebase Authentication and are never shown or stored in this panel, in Firestore, or in this repo.
 
 The panel lists each user, their last time on the site (`lastSeen`, updated on every hub page load), games they opened, and pasted YouTube links. The owner can Block or Unblock a user. Admin access is granted only to the owner account UID in Firestore rules; the username james is reserved so nobody else can claim it.
+
+To change the owner password, open https://grok-boss.web.app/set-password/ (or https://jamesgregory5-svg.github.io/grok-boss/set-password/).

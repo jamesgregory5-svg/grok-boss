@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set password · Grok Boss</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #f6f5f2;
+      color: #111;
+    }
+    .wrap { width: min(440px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 80px; }
+    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.05em; }
+    .lead { margin: 0 0 22px; color: #444; font-size: 14px; line-height: 1.45; }
+    .card {
+      background: #fff;
+      border: 1px solid #e6e4de;
+      border-radius: 12px;
+      padding: 20px;
+    }
+    form { display: flex; flex-direction: column; gap: 12px; }
+    label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
+    input {
+      height: 40px; padding: 0 12px; border: 1px solid #e6e4de; border-radius: 8px;
+      background: #fff; font: inherit;
+    }
+    input:focus { outline: none; border-color: #111; }
+    #save {
+      height: 40px; margin-top: 4px; padding: 0 16px; border: 0; border-radius: 8px;
+      background: #111; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    #save:hover { filter: brightness(1.15); }
+    #save[disabled] { opacity: 0.6; cursor: default; }
+    #msg { min-height: 18px; margin: 4px 0 0; font-size: 13px; font-weight: 500; }
+    #msg.error { color: #b42318; }
+    #msg.ok { color: #165a3a; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Set password</h1>
+    <p class="lead">Change the Grok Boss owner password. It must be at least 6 characters. Passwords are sent only to the sign-in service and are never stored on this page.</p>
+    <section class="card">
+      <form id="form" autocomplete="off">
+        <label>Current password
+          <input id="current" name="current" type="password" autocomplete="current-password" required>
+        </label>
+        <label>New password
+          <input id="newpw" name="newpw" type="password" autocomplete="new-password" required minlength="6">
+        </label>
+        <label>Confirm new password
+          <input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="6">
+        </label>
+        <button type="submit" id="save">Save</button>
+        <p id="msg" role="status"></p>
+      </form>
+    </section>
+  </div>
+  <script src="../firebase-config.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-auth-compat.js"></script>
+  <script>
+    const EMAIL = "james@users.grok-games-hub.web.app";
+    const form = document.getElementById("form");
+    const current = document.getElementById("current");
+    const newpw = document.getElementById("newpw");
+    const confirm = document.getElementById("confirm");
+    const save = document.getElementById("save");
+    const msg = document.getElementById("msg");
+
+    firebase.initializeApp(window.GG_FIREBASE_CONFIG);
+    const auth = firebase.auth();
+
+    function setMsg(text, ok) {
+      msg.textContent = text || "";
+      msg.className = ok ? "ok" : (text ? "error" : "");
+    }
+
+    form.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      setMsg("");
+      const cur = current.value;
+      const next = newpw.value;
+      const again = confirm.value;
+      if (!cur) {
+        setMsg("Enter the current password.");
+        return;
+      }
+      if (!next || next.length < 6) {
+        setMsg("The new password must be at least 6 characters.");
+        return;
+      }
+      if (next !== again) {
+        setMsg("The new passwords do not match.");
+        return;
+      }
+      save.disabled = true;
+      try {
+        const cred = await auth.signInWithEmailAndPassword(EMAIL, cur);
+        await cred.user.updatePassword(next);
+        setMsg("Password changed", true);
+        current.value = "";
+        newpw.value = "";
+        confirm.value = "";
+        try { await auth.signOut(); } catch (e) {}
+      } catch (err) {
+        const code = err && err.code;
+        if (code === "auth/wrong-password" || code === "auth/invalid-credential" || code === "auth/invalid-login-credentials" || code === "auth/user-not-found") {
+          setMsg("Current password is incorrect.");
+        } else if (code === "auth/weak-password") {
+          setMsg("The new password must be at least 6 characters.");
+        } else if (code === "auth/requires-recent-login") {
+          setMsg("Please enter the current password again and try once more.");
+        } else {
+          setMsg((err && err.message) ? err.message : "Could not change the password.");
+        }
+      } finally {
+        save.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
