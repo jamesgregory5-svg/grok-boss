@@ -75,6 +75,13 @@
     .kind.paste { color: #7a3d12; }
     .what { color: #111; word-break: break-word; }
     .empty { color: #666; padding: 12px; font-size: 13px; }
+    .actions { display: flex; gap: 8px; padding: 0 16px 12px; }
+    .danger { background: #111; color: #fff; border-color: #111; }
+    .danger:hover { filter: brightness(1.15); }
+    .badge {
+      display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 999px;
+      background: #111; color: #fff; font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase;
+    }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -124,6 +131,7 @@
   <script>
     const ZONE = "America/New_York";
     const EMAIL_DOMAIN = "users.grok-games-hub.web.app";
+    const ADMIN_UID = "Mv5DlgpDkKdNcAo2ET19icf67ho1";
     const authPanel = document.getElementById("auth-panel");
     const denied = document.getElementById("denied");
     const panel = document.getElementById("panel");
@@ -191,11 +199,9 @@
     }
 
     async function isAdmin(uid) {
+      if (uid === ADMIN_UID) return true;
       const adminDoc = await db.collection("admins").doc(uid).get();
-      if (adminDoc.exists) return true;
-      const userDoc = await db.collection("users").doc(uid).get();
-      const data = userDoc.exists ? userDoc.data() : null;
-      return !!(data && String(data.usernameLower || "").toLowerCase() === "james");
+      return adminDoc.exists;
     }
 
     function showAuth() {
@@ -251,6 +257,10 @@
       });
     }
 
+    async function setBlocked(uid, blocked) {
+      await db.collection("users").doc(uid).update({ blocked: !!blocked });
+    }
+
     async function loadUsers() {
       count.textContent = "Loading users…";
       list.innerHTML = "";
@@ -266,13 +276,21 @@
         el.className = "user";
         const last = formatTime(u.lastSeen);
         const ago = relative(u.lastSeen);
+        const blocked = !!u.blocked;
+        const isOwner = doc.id === ADMIN_UID;
         el.innerHTML =
           '<button type="button" class="row">' +
-            '<div><div class="name">' + escapeHtml(u.username || doc.id) + "</div>" +
+            '<div><div class="name">' + escapeHtml(u.username || doc.id) +
+              (blocked ? '<span class="badge">Blocked</span>' : "") + "</div>" +
             '<div class="meta">Joined ' + escapeHtml(formatTime(u.createdAt)) +
               (u.lastPath ? " · last page " + escapeHtml(u.lastPath) : "") + "</div></div>" +
             '<div class="last">Last on the site<br><span>' + escapeHtml(last) + (ago ? " · " + ago : "") + "</span></div>" +
           "</button>" +
+          (isOwner ? "" : '<div class="actions">' +
+            (blocked
+              ? '<button type="button" class="ghost" data-act="unblock">Unblock</button>'
+              : '<button type="button" class="ghost danger" data-act="block">Block</button>') +
+            "</div>") +
           '<div class="detail"><div class="empty">Open to load activity.</div></div>';
         const btn = el.querySelector("button.row");
         const detail = el.querySelector(".detail");
@@ -283,6 +301,20 @@
             loaded = true;
             loadActivity(doc.id, detail);
           }
+        });
+        el.querySelectorAll("[data-act]").forEach(function (b) {
+          b.addEventListener("click", async function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            b.disabled = true;
+            try {
+              await setBlocked(doc.id, b.getAttribute("data-act") === "block");
+              await loadUsers();
+            } catch (err) {
+              b.disabled = false;
+              alert("Could not update block status.");
+            }
+          });
         });
         list.appendChild(el);
       });
