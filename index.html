@@ -151,6 +151,8 @@
         <button type="button" class="tab on" id="tab-online" role="tab">Who's online</button>
         <button type="button" class="tab" id="tab-users" role="tab">Users</button>
         <button type="button" class="tab" id="tab-chats" role="tab">All chats</button>
+        <button type="button" class="tab" id="tab-reports" role="tab">Reports</button>
+        <button type="button" class="tab" id="tab-announce" role="tab">Announcement</button>
       </div>
       <div id="online-view">
         <div class="toolbar">
@@ -172,6 +174,26 @@
         </div>
         <div id="chat-list"></div>
         <div style="text-align:center"><button type="button" class="ghost hidden" id="chat-more">Load more chats</button></div>
+      </div>
+      <div id="reports-view" class="hidden">
+        <div class="toolbar">
+          <div class="count" id="rep-count">Loading reports…</div>
+          <select id="rep-filter" class="ghost" style="height:34px"><option value="open">Open</option><option value="all">All</option></select>
+          <button type="button" class="ghost" id="rep-reload">Refresh</button>
+        </div>
+        <div id="rep-list"></div>
+      </div>
+      <div id="announce-view" class="hidden">
+        <div class="toolbar"><div class="count" id="ann-now">Loading…</div></div>
+        <form id="ann-form" style="display:grid;gap:10px;max-width:640px">
+          <textarea id="ann-text" maxlength="300" rows="3" placeholder="Message shown at the top of every page for everyone signed in (max 300 characters)" style="width:100%;padding:10px;border-radius:10px;border:1px solid #d0d5dd;font:inherit"></textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <label>Style <select id="ann-tone"><option value="info">Info (blue)</option><option value="event">Event (purple)</option><option value="warn">Warning (amber)</option></select></label>
+            <button type="submit" id="ann-post">Post announcement</button>
+            <button type="button" class="ghost" id="ann-clear">Clear announcement</button>
+          </div>
+          <div class="count" id="ann-msg"></div>
+        </form>
       </div>
     </section>
   </div>
@@ -619,6 +641,12 @@
       document.getElementById("online-view").classList.toggle("hidden", which !== "online");
       document.getElementById("users-view").classList.toggle("hidden", which !== "users");
       document.getElementById("chats-view").classList.toggle("hidden", which !== "chats");
+      document.getElementById("tab-reports").classList.toggle("on", which === "reports");
+      document.getElementById("tab-announce").classList.toggle("on", which === "announce");
+      document.getElementById("reports-view").classList.toggle("hidden", which !== "reports");
+      document.getElementById("announce-view").classList.toggle("hidden", which !== "announce");
+      if (which === "reports") loadReports();
+      if (which === "announce") watchAnnounce();
       if (which === "chats" && !chatsLoaded) loadChats(false);
       if (which === "online") startOnlineWatch();
     }
@@ -626,6 +654,67 @@
     document.getElementById("tab-users").addEventListener("click", function () { showTab("users"); });
     document.getElementById("tab-chats").addEventListener("click", function () { showTab("chats"); });
     document.getElementById("chat-reload").addEventListener("click", function () { loadChats(false); });
+    document.getElementById("tab-reports").addEventListener("click", function () { showTab("reports"); });
+    document.getElementById("tab-announce").addEventListener("click", function () { showTab("announce"); });
+    document.getElementById("rep-reload").addEventListener("click", function () { loadReports(); });
+    document.getElementById("rep-filter").addEventListener("change", function () { loadReports(); });
+
+    const REASONS = { spam: "Spam", mean: "Being mean / bullying", cheating: "Cheating", inappropriate: "Inappropriate", other: "Other" };
+    async function loadReports() {
+      const host = document.getElementById("rep-list"), cnt = document.getElementById("rep-count");
+      const only = document.getElementById("rep-filter").value;
+      cnt.textContent = "Loading reports…";
+      let snap;
+      try { snap = await db.collection("reports").orderBy("at", "desc").limit(200).get(); }
+      catch (e) { cnt.textContent = "Could not load reports."; return; }
+      const rows = [];
+      snap.forEach(function (d) { const r = d.data() || {}; r.id = d.id; if (only === "all" || r.status === "open") rows.push(r); });
+      const open = rows.filter(function (r) { return r.status === "open"; }).length;
+      cnt.textContent = rows.length ? rows.length + " report" + (rows.length === 1 ? "" : "s") + (only === "all" ? " (" + open + " open)" : "") : (only === "open" ? "No open reports." : "No reports yet.");
+      host.innerHTML = rows.map(function (r) {
+        return '<div class="row" style="display:block;cursor:default;padding:12px 14px;margin-bottom:8px">' +
+          '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>' + escapeHtml(r.fromName) + ' reported ' + escapeHtml(r.targetName) + '</b><span class="count">' + escapeHtml(formatTime(r.at)) + '</span></div>' +
+          '<div style="margin:6px 0"><b>' + escapeHtml(REASONS[r.reason] || r.reason) + '</b>' + (r.context ? ' · ' + escapeHtml(r.context) : '') + '</div>' +
+          (r.details ? '<div style="white-space:pre-wrap;margin-bottom:8px">' + escapeHtml(r.details) + '</div>' : '') +
+          '<div style="display:flex;gap:8px;align-items:center">Status: <b>' + escapeHtml(r.status) + '</b>' +
+          (r.status !== "resolved" ? '<button type="button" class="ghost" data-rid="' + escapeHtml(r.id) + '" data-st="resolved">Mark resolved</button>' : '') +
+          (r.status !== "dismissed" ? '<button type="button" class="ghost" data-rid="' + escapeHtml(r.id) + '" data-st="dismissed">Dismiss</button>' : '') +
+          (r.status !== "open" ? '<button type="button" class="ghost" data-rid="' + escapeHtml(r.id) + '" data-st="open">Reopen</button>' : '') +
+          '</div></div>';
+      }).join("");
+      host.querySelectorAll("[data-rid]").forEach(function (b) {
+        b.addEventListener("click", async function () {
+          b.disabled = true;
+          try { await db.collection("reports").doc(b.dataset.rid).update({ status: b.dataset.st }); loadReports(); }
+          catch (e) { b.disabled = false; alert("Could not update that report."); }
+        });
+      });
+    }
+
+    let annWatching = false;
+    function watchAnnounce() {
+      if (annWatching) return;
+      annWatching = true;
+      firebase.database().ref("announce").on("value", function (s) {
+        const v = s.val();
+        document.getElementById("ann-now").textContent = v && v.text ? "Showing now (posted " + formatTime(v.at) + "): " + v.text : "No announcement is showing.";
+      }, function () { document.getElementById("ann-now").textContent = "Could not load the announcement."; });
+    }
+    document.getElementById("ann-form").addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      const text = document.getElementById("ann-text").value.trim().slice(0, 300), msg = document.getElementById("ann-msg");
+      if (!text) { msg.textContent = "Type a message first."; return; }
+      try {
+        await firebase.database().ref("announce").set({ text: text, at: firebase.database.ServerValue.TIMESTAMP, id: "a" + Date.now().toString(36), from: "Boss", tone: document.getElementById("ann-tone").value });
+        msg.textContent = "Posted. Everyone signed in will see it at the top of the page.";
+        document.getElementById("ann-text").value = "";
+      } catch (e) { msg.textContent = "Could not post the announcement."; }
+    });
+    document.getElementById("ann-clear").addEventListener("click", async function () {
+      const msg = document.getElementById("ann-msg");
+      try { await firebase.database().ref("announce").remove(); msg.textContent = "Cleared."; }
+      catch (e) { msg.textContent = "Could not clear it."; }
+    });
     chatMore.addEventListener("click", function () { loadChats(true); });
 
     async function afterAuth(user) {
