@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Grok Boss</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #f6f5f2;
+      color: #111;
+    }
+    .wrap { width: min(980px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 80px; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+    h1 { margin: 0; font-size: 28px; letter-spacing: -0.05em; }
+    .sub { color: #555; font-size: 14px; }
+    button, input, select { font: inherit; }
+    .card {
+      background: #fff;
+      border: 1px solid #e6e4de;
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .auth h2 { margin: 0 0 8px; font-size: 22px; letter-spacing: -0.04em; }
+    .lead { margin: 0 0 18px; color: #444; font-size: 14px; line-height: 1.45; }
+    form { display: flex; flex-direction: column; gap: 12px; max-width: 360px; }
+    label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
+    input {
+      height: 40px; padding: 0 12px; border: 1px solid #e6e4de; border-radius: 8px; background: #fff;
+    }
+    input:focus { outline: none; border-color: #111; }
+    .error { min-height: 18px; margin: 0; color: #b42318; font-size: 13px; font-weight: 500; }
+    .btn {
+      height: 40px; padding: 0 16px; border: 0; border-radius: 8px; background: #111; color: #fff;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { filter: brightness(1.15); }
+    .btn[disabled] { opacity: 0.6; cursor: default; }
+    .ghost {
+      height: 32px; padding: 0 12px; background: #fff; color: #111; border: 1px solid #e6e4de;
+      border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .denied { padding: 24px; }
+    .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .count { color: #555; font-size: 13px; }
+    .user {
+      border: 1px solid #e6e4de; border-radius: 10px; background: #fff; margin: 0 0 10px; overflow: hidden;
+    }
+    .user > button.row {
+      width: 100%; text-align: left; border: 0; background: #fff; padding: 14px 16px; cursor: pointer;
+      display: grid; grid-template-columns: 1fr auto; gap: 8px 16px;
+    }
+    .user > button.row:hover { background: #fafaf8; }
+    .name { font-size: 16px; font-weight: 650; letter-spacing: -0.03em; }
+    .meta { font-size: 13px; color: #444; }
+    .last { font-size: 13px; font-weight: 600; color: #111; text-align: right; }
+    .last span { display: block; color: #666; font-weight: 500; font-size: 12px; }
+    .detail { display: none; border-top: 1px solid #eee; padding: 8px 8px 12px; background: #fbfbf9; }
+    .user.open .detail { display: block; }
+    .event {
+      display: grid; grid-template-columns: 108px 88px 1fr; gap: 8px; padding: 8px 8px;
+      border-bottom: 1px solid #f0eee8; font-size: 13px;
+    }
+    .event:last-child { border-bottom: 0; }
+    .when { color: #555; }
+    .kind {
+      font-weight: 700; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase;
+      color: #333; align-self: start; padding-top: 2px;
+    }
+    .kind.game { color: #165a3a; }
+    .kind.search { color: #1a3d7a; }
+    .kind.paste { color: #7a3d12; }
+    .what { color: #111; word-break: break-word; }
+    .empty { color: #666; padding: 12px; font-size: 13px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Grok Boss</h1>
+        <div class="sub">Owner activity panel · not linked from the public hub</div>
+      </div>
+      <button type="button" class="ghost hidden" id="signout">Sign out</button>
+    </header>
+
+    <section class="card auth" id="auth-panel">
+      <h2>Sign in</h2>
+      <p class="lead">Sign in with your Grok Games owner account. This panel never shows or stores passwords.</p>
+      <form id="auth-form">
+        <label>Username
+          <input id="user" name="username" type="text" autocomplete="username" required maxlength="20" spellcheck="false">
+        </label>
+        <label>Password
+          <input id="pass" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p class="error" id="error" role="alert"></p>
+        <button class="btn" type="submit" id="submit">Sign in</button>
+      </form>
+    </section>
+
+    <section class="card denied hidden" id="denied">
+      <h2>This site is only for the site owner.</h2>
+      <p class="lead">The account you signed in with cannot view other users’ activity.</p>
+    </section>
+
+    <section class="hidden" id="panel">
+      <div class="toolbar">
+        <div class="count" id="count">Loading users…</div>
+        <button type="button" class="ghost" id="reload">Refresh</button>
+      </div>
+      <div id="list"></div>
+    </section>
+  </div>
+
+  <script src="firebase-config.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore-compat.js"></script>
+  <script>
+    const ZONE = "America/New_York";
+    const EMAIL_DOMAIN = "users.grok-games-hub.web.app";
+    const authPanel = document.getElementById("auth-panel");
+    const denied = document.getElementById("denied");
+    const panel = document.getElementById("panel");
+    const list = document.getElementById("list");
+    const count = document.getElementById("count");
+    const signoutBtn = document.getElementById("signout");
+    const form = document.getElementById("auth-form");
+    const errorEl = document.getElementById("error");
+    const submitBtn = document.getElementById("submit");
+
+    const app = firebase.initializeApp(window.GG_FIREBASE_CONFIG);
+    const auth = firebase.auth();
+    const db = firebase.firestore();
+
+    function accountEmail(username) {
+      return String(username || "").trim().toLowerCase() + "@" + EMAIL_DOMAIN;
+    }
+
+    function formatTime(ms) {
+      if (!ms) return "Never";
+      const d = new Date(ms);
+      const date = new Intl.DateTimeFormat("en-US", {
+        timeZone: ZONE, weekday: "short", month: "short", day: "numeric", year: "numeric"
+      }).format(d);
+      const time = new Intl.DateTimeFormat("en-US", {
+        timeZone: ZONE, hour: "numeric", minute: "2-digit", second: "2-digit"
+      }).format(d);
+      return date + " · " + time + " ET";
+    }
+
+    function relative(ms) {
+      if (!ms) return "";
+      const diff = Date.now() - ms;
+      const min = Math.round(diff / 60000);
+      if (min < 1) return "just now";
+      if (min < 60) return min + " min ago";
+      const hr = Math.round(min / 60);
+      if (hr < 24) return hr + " hour" + (hr === 1 ? "" : "s") + " ago";
+      const day = Math.round(hr / 24);
+      return day + " day" + (day === 1 ? "" : "s") + " ago";
+    }
+
+    function kindLabel(type) {
+      if (type === "game") return "Game";
+      if (type === "search") return "Search";
+      if (type === "paste") return "Pasted link";
+      return type || "Activity";
+    }
+
+    function describe(ev) {
+      if (ev.type === "game") return "Opened " + (ev.title || ev.game || "a game");
+      if (ev.type === "search") return ev.query ? ("Searched for “" + ev.query + "”") : "Ran a feed search";
+      if (ev.type === "paste") return ev.url ? ("Pasted " + ev.url) : "Pasted a YouTube link";
+      return ev.path || "Visited the site";
+    }
+
+    function stripSecrets(obj) {
+      if (!obj || typeof obj !== "object") return obj;
+      const out = {};
+      Object.keys(obj).forEach(function (k) {
+        if (/pass/i.test(k) || /hash/i.test(k)) return;
+        out[k] = obj[k];
+      });
+      return out;
+    }
+
+    async function isAdmin(uid) {
+      const adminDoc = await db.collection("admins").doc(uid).get();
+      if (adminDoc.exists) return true;
+      const userDoc = await db.collection("users").doc(uid).get();
+      const data = userDoc.exists ? userDoc.data() : null;
+      return !!(data && String(data.usernameLower || "").toLowerCase() === "james");
+    }
+
+    function showAuth() {
+      authPanel.classList.remove("hidden");
+      denied.classList.add("hidden");
+      panel.classList.add("hidden");
+      signoutBtn.classList.add("hidden");
+      list.innerHTML = "";
+    }
+
+    function showDenied() {
+      authPanel.classList.add("hidden");
+      denied.classList.remove("hidden");
+      panel.classList.add("hidden");
+      signoutBtn.classList.remove("hidden");
+    }
+
+    function showPanel() {
+      authPanel.classList.add("hidden");
+      denied.classList.add("hidden");
+      panel.classList.remove("hidden");
+      signoutBtn.classList.remove("hidden");
+    }
+
+    async function loadActivity(uid, host) {
+      host.innerHTML = '<div class="empty">Loading activity…</div>';
+      try {
+        const snap = await db.collection("users").doc(uid).collection("activity")
+          .orderBy("at", "desc").limit(250).get();
+        if (snap.empty) {
+          host.innerHTML = '<div class="empty">No recorded activity yet.</div>';
+          return;
+        }
+        host.innerHTML = "";
+        snap.forEach(function (doc) {
+          const ev = stripSecrets(doc.data() || {});
+          const row = document.createElement("div");
+          row.className = "event";
+          row.innerHTML =
+            '<div class="when">' + formatTime(ev.at) + "</div>" +
+            '<div class="kind ' + (ev.type || "") + '">' + kindLabel(ev.type) + "</div>" +
+            '<div class="what">' + escapeHtml(describe(ev)) + "</div>";
+          host.appendChild(row);
+        });
+      } catch (err) {
+        host.innerHTML = '<div class="empty">Could not load activity.</div>';
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, function (c) {
+        return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+      });
+    }
+
+    async function loadUsers() {
+      count.textContent = "Loading users…";
+      list.innerHTML = "";
+      const snap = await db.collection("users").orderBy("lastSeen", "desc").get();
+      count.textContent = snap.size + " user" + (snap.size === 1 ? "" : "s");
+      if (snap.empty) {
+        list.innerHTML = '<div class="card empty">No users yet. Create the owner account on the Grok Games hub first.</div>';
+        return;
+      }
+      snap.forEach(function (doc) {
+        const u = stripSecrets(doc.data() || {});
+        const el = document.createElement("article");
+        el.className = "user";
+        const last = formatTime(u.lastSeen);
+        const ago = relative(u.lastSeen);
+        el.innerHTML =
+          '<button type="button" class="row">' +
+            '<div><div class="name">' + escapeHtml(u.username || doc.id) + "</div>" +
+            '<div class="meta">Joined ' + escapeHtml(formatTime(u.createdAt)) +
+              (u.lastPath ? " · last page " + escapeHtml(u.lastPath) : "") + "</div></div>" +
+            '<div class="last">Last on the site<br><span>' + escapeHtml(last) + (ago ? " · " + ago : "") + "</span></div>" +
+          "</button>" +
+          '<div class="detail"><div class="empty">Open to load activity.</div></div>';
+        const btn = el.querySelector("button.row");
+        const detail = el.querySelector(".detail");
+        let loaded = false;
+        btn.addEventListener("click", function () {
+          const open = el.classList.toggle("open");
+          if (open && !loaded) {
+            loaded = true;
+            loadActivity(doc.id, detail);
+          }
+        });
+        list.appendChild(el);
+      });
+    }
+
+    async function afterAuth(user) {
+      if (!user) {
+        showAuth();
+        return;
+      }
+      try {
+        const ok = await isAdmin(user.uid);
+        if (!ok) {
+          showDenied();
+          return;
+        }
+        showPanel();
+        await loadUsers();
+      } catch (err) {
+        const msg = (err && err.message) || "";
+        if (/CONFIGURATION_NOT_FOUND/i.test(msg) || (err && err.code === "permission-denied")) {
+          showDenied();
+          return;
+        }
+        errorEl.textContent = "Could not load the panel. If this is the first time, make sure Email/Password sign-in is enabled in the Firebase project (Spark, no billing).";
+        showAuth();
+      }
+    }
+
+    form.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      errorEl.textContent = "";
+      submitBtn.disabled = true;
+      try {
+        await auth.signInWithEmailAndPassword(accountEmail(document.getElementById("user").value), document.getElementById("pass").value);
+      } catch (err) {
+        const code = err && err.code;
+        if (/CONFIGURATION_NOT_FOUND/i.test((err && err.message) || "") || code === "auth/configuration-not-found") {
+          errorEl.textContent = "Online sign-in is not enabled yet in the Firebase project. In the Firebase console, open Authentication, click Get started, enable Email/Password, and do not upgrade to Identity Platform or add billing.";
+        } else if (code === "auth/wrong-password" || code === "auth/user-not-found" || code === "auth/invalid-credential" || code === "auth/invalid-login-credentials") {
+          errorEl.textContent = "Incorrect username or password.";
+        } else {
+          errorEl.textContent = (err && err.message) ? err.message : "Could not sign in.";
+        }
+      } finally {
+        submitBtn.disabled = false;
+        document.getElementById("pass").value = "";
+      }
+    });
+
+    signoutBtn.addEventListener("click", function () { auth.signOut(); });
+    document.getElementById("reload").addEventListener("click", function () { loadUsers().catch(function () {}); });
+    auth.onAuthStateChanged(function (user) { afterAuth(user); });
+  </script>
+</body>
+</html>

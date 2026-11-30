@@ -1,0 +1,14 @@
+{
+  "hosting": {
+    "site": "grok-boss",
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      ".git/**",
+      ".github/**",
+      "firebase-debug.log"
+    ]
+  }
+}
