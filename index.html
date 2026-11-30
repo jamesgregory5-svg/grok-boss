@@ -92,6 +92,28 @@
     .bub small { display: block; font-size: 11px; opacity: .7; margin-bottom: 2px; font-weight: 600; }
     .more { align-self: center; margin: 4px 0; }
     .readonly { font-size: 12px; color: #666; padding: 2px 4px 6px; }
+
+    .dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: #16a34a; margin-right: 8px; vertical-align: middle;
+    }
+    .online-row {
+      border: 1px solid #e6e4de; border-radius: 10px; background: #fff; margin: 0 0 10px;
+      padding: 14px 16px; display: grid; grid-template-columns: 1fr auto auto; gap: 8px 12px; align-items: center;
+    }
+    .online-row .page { font-size: 13px; color: #444; }
+    .online-row .ago { font-size: 12px; color: #666; text-align: right; white-space: nowrap; }
+    .online-row .stale { color: #8a6d3b; }
+    .alert-form { grid-column: 1 / -1; display: none; gap: 8px; }
+    .online-row.compose .alert-form { display: flex; flex-direction: column; }
+    .alert-form textarea {
+      width: 100%; min-height: 72px; padding: 10px 12px; border: 1px solid #e6e4de; border-radius: 8px;
+      resize: vertical; font: inherit; background: #fff;
+    }
+    .alert-form textarea:focus { outline: none; border-color: #111; }
+    .alert-form .rowbtns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .okmsg { font-size: 13px; color: #165a3a; font-weight: 600; }
+    .errormsg { font-size: 13px; color: #b42318; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -126,10 +148,17 @@
 
     <section class="hidden" id="panel">
       <div class="tabs" role="tablist">
-        <button type="button" class="tab on" id="tab-users" role="tab">Users</button>
+        <button type="button" class="tab on" id="tab-online" role="tab">Who's online</button>
+        <button type="button" class="tab" id="tab-users" role="tab">Users</button>
         <button type="button" class="tab" id="tab-chats" role="tab">All chats</button>
       </div>
-      <div id="users-view">
+      <div id="online-view">
+        <div class="toolbar">
+          <div class="count" id="online-count">Connecting…</div>
+        </div>
+        <div id="online-list"></div>
+      </div>
+      <div id="users-view" class="hidden">
       <div class="toolbar">
         <div class="count" id="count">Loading users…</div>
         <button type="button" class="ghost" id="reload">Refresh</button>
@@ -151,6 +180,7 @@
   <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-database-compat.js"></script>
   <script>
     const ZONE = "America/New_York";
     const EMAIL_DOMAIN = "users.grok-games-hub.web.app";
@@ -168,6 +198,7 @@
     const app = firebase.initializeApp(window.GG_FIREBASE_CONFIG);
     const auth = firebase.auth();
     const db = firebase.firestore();
+    const rtdb = firebase.database();
 
     function accountEmail(username) {
       return String(username || "").trim().toLowerCase() + "@" + EMAIL_DOMAIN;
@@ -235,7 +266,8 @@
       list.innerHTML = "";
       chatList.innerHTML = "";
       chatsLoaded = false;
-      showTab("users");
+      stopOnlineWatch();
+      showTab("online");
     }
 
     function showDenied() {
@@ -430,14 +462,167 @@
       catch (err) { host.innerHTML = '<div class="empty">Could not load messages.</div>'; }
     }
 
-    function showTab(which) {
-      const chats = which === "chats";
-      document.getElementById("tab-users").classList.toggle("on", !chats);
-      document.getElementById("tab-chats").classList.toggle("on", chats);
-      document.getElementById("users-view").classList.toggle("hidden", chats);
-      document.getElementById("chats-view").classList.toggle("hidden", !chats);
-      if (chats && !chatsLoaded) loadChats(false);
+    const onlineCount = document.getElementById("online-count");
+    const onlineList = document.getElementById("online-list");
+    let presenceUnsub = null;
+    let presenceTick = null;
+    let lastPresence = {};
+
+    function onlineSessions(val) {
+      const users = [];
+      Object.keys(val || {}).forEach(function (uid) {
+        const sessions = val[uid] || {};
+        let latest = null, tabs = 0;
+        Object.keys(sessions).forEach(function (sid) {
+          const s = sessions[sid];
+          if (!s || typeof s !== "object") return;
+          tabs += 1;
+          if (!latest || (s.at || 0) > (latest.at || 0)) {
+            latest = Object.assign({ uid: uid, sid: sid }, s);
+          }
+        });
+        if (latest) {
+          latest.tabs = tabs;
+          users.push(latest);
+        }
+      });
+      users.sort(function (a, b) {
+        return (b.at || 0) - (a.at || 0) || String(a.name || "").localeCompare(String(b.name || ""));
+      });
+      return users;
     }
+
+    function describePage(row) {
+      const page = String(row.page || "").trim();
+      if (page) return page;
+      const path = String(row.path || "").trim();
+      if (!path || path === "/" || /index\.html$/.test(path)) return "Hub";
+      return path;
+    }
+
+    async function sendAlert(uid, text) {
+      const trimmed = String(text || "").trim();
+      if (!trimmed) throw new Error("Type a message first.");
+      if (trimmed.length > 500) throw new Error("Keep the alert to 500 characters.");
+      await rtdb.ref("alerts/" + uid).push({
+        text: trimmed,
+        at: firebase.database.ServerValue.TIMESTAMP,
+        from: "james"
+      });
+    }
+
+    function renderOnline(val) {
+      lastPresence = val || {};
+      const users = onlineSessions(lastPresence);
+      const n = users.length;
+      onlineCount.textContent = n ? (n + " online") : "Nobody is online right now.";
+      if (!n) {
+        onlineList.innerHTML = '<div class="card empty">No signed-in players are on the site right now.</div>';
+        return;
+      }
+      const openFor = {};
+      onlineList.querySelectorAll(".online-row.compose").forEach(function (row) {
+        openFor[row.getAttribute("data-uid")] = row.querySelector("textarea") ? row.querySelector("textarea").value : "";
+      });
+      onlineList.innerHTML = "";
+      users.forEach(function (row) {
+        const uid = row.uid;
+        const name = row.name || uid;
+        const page = describePage(row);
+        const stale = row.at && (Date.now() - row.at > 120000);
+        const ago = row.at ? relative(row.at) : "";
+        const extra = row.tabs > 1 ? " · " + row.tabs + " tabs" : "";
+        const el = document.createElement("article");
+        el.className = "online-row" + (openFor.hasOwnProperty(uid) ? " compose" : "");
+        el.setAttribute("data-uid", uid);
+        el.innerHTML =
+          '<div><div class="name"><span class="dot" aria-hidden="true"></span>' + escapeHtml(name) + "</div>" +
+            '<div class="page">On ' + escapeHtml(page) + escapeHtml(extra) + "</div></div>" +
+          '<div class="ago' + (stale ? " stale" : "") + '">' + escapeHtml(stale ? "Last update " + ago : (ago || "just now")) + "</div>" +
+          '<button type="button" class="btn" data-act="compose">Send alert</button>' +
+          '<form class="alert-form">' +
+            '<textarea maxlength="500" rows="3" placeholder="Write an alert for ' + escapeHtml(name) + '…"></textarea>' +
+            '<div class="rowbtns">' +
+              '<button type="submit" class="btn">Send to ' + escapeHtml(name) + "</button>" +
+              '<button type="button" class="ghost" data-act="cancel">Cancel</button>' +
+              '<span class="okmsg" hidden></span>' +
+              '<span class="errormsg" hidden></span>' +
+            "</div>" +
+          "</form>";
+        const form = el.querySelector("form");
+        const area = el.querySelector("textarea");
+        if (openFor.hasOwnProperty(uid)) area.value = openFor[uid];
+        el.querySelector('[data-act="compose"]').addEventListener("click", function () {
+          el.classList.add("compose");
+          try { area.focus(); } catch (e) {}
+        });
+        el.querySelector('[data-act="cancel"]').addEventListener("click", function () {
+          el.classList.remove("compose");
+          form.querySelector(".okmsg").hidden = true;
+          form.querySelector(".errormsg").hidden = true;
+        });
+        form.addEventListener("submit", async function (ev) {
+          ev.preventDefault();
+          const ok = form.querySelector(".okmsg");
+          const err = form.querySelector(".errormsg");
+          ok.hidden = true; err.hidden = true;
+          const btn = form.querySelector('button[type="submit"]');
+          btn.disabled = true;
+          try {
+            await sendAlert(uid, area.value);
+            area.value = "";
+            ok.textContent = "Alert sent to " + name + ".";
+            ok.hidden = false;
+          } catch (e) {
+            err.textContent = (e && e.message) ? e.message : "Could not send the alert.";
+            err.hidden = false;
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        onlineList.appendChild(el);
+      });
+    }
+
+    function startOnlineWatch() {
+      if (presenceUnsub || !rtdb || !auth.currentUser) return;
+      const pref = rtdb.ref("presence");
+      const handler = pref.on("value", function (snap) {
+        renderOnline(snap.val() || {});
+      }, function () {
+        onlineCount.textContent = "Could not load who's online.";
+        onlineList.innerHTML = '<div class="card empty">The live list is not available. Check that Realtime Database rules have been deployed.</div>';
+      });
+      presenceUnsub = function () { try { pref.off("value", handler); } catch (e) {} };
+      if (presenceTick) clearInterval(presenceTick);
+      presenceTick = setInterval(function () { renderOnline(lastPresence); }, 15000);
+    }
+
+    function stopOnlineWatch() {
+      if (presenceUnsub) {
+        try { presenceUnsub(); } catch (e) {}
+        presenceUnsub = null;
+      }
+      if (presenceTick) {
+        clearInterval(presenceTick);
+        presenceTick = null;
+      }
+      lastPresence = {};
+      onlineList.innerHTML = "";
+      onlineCount.textContent = "Connecting…";
+    }
+
+    function showTab(which) {
+      document.getElementById("tab-online").classList.toggle("on", which === "online");
+      document.getElementById("tab-users").classList.toggle("on", which === "users");
+      document.getElementById("tab-chats").classList.toggle("on", which === "chats");
+      document.getElementById("online-view").classList.toggle("hidden", which !== "online");
+      document.getElementById("users-view").classList.toggle("hidden", which !== "users");
+      document.getElementById("chats-view").classList.toggle("hidden", which !== "chats");
+      if (which === "chats" && !chatsLoaded) loadChats(false);
+      if (which === "online") startOnlineWatch();
+    }
+    document.getElementById("tab-online").addEventListener("click", function () { showTab("online"); });
     document.getElementById("tab-users").addEventListener("click", function () { showTab("users"); });
     document.getElementById("tab-chats").addEventListener("click", function () { showTab("chats"); });
     document.getElementById("chat-reload").addEventListener("click", function () { loadChats(false); });
@@ -455,6 +640,7 @@
           return;
         }
         showPanel();
+        startOnlineWatch();
         await loadUsers();
       } catch (err) {
         const msg = (err && err.message) || "";
